@@ -74,7 +74,7 @@ users/{ownerUid}/commands/{commandId}
   commandId, deviceId, command, value, status, createdAt, completedAt, message
 ```
 
-Attach React Native listeners to those paths. Full history stays in SQL. Firebase omits `null` fields, so a missing field also means N/A. Mirror writes are attempted every five seconds and pending writes are retried after failure or restart.
+Attach React Native listeners to those paths. Full history stays in SQL. Firebase omits `null` fields, so a missing field also means N/A. Mirror writes start as soon as data changes; pending writes are retried every few seconds after a failure or restart.
 
 ## Device registration and API
 
@@ -139,7 +139,7 @@ HTTP 202 means the command was stored and submitted to MQTT. Monitor `PENDING â†
 
 ## Data behavior
 
-- Subscribes to `iot/+/+/telemetry`, `iot/+/+/ack`, and `iot/+/+/status`; publishes QoS 0, non-retained commands to `iot/{region}/{deviceId}/cmd`.
+- Subscribes to `iot/+/+/telemetry`, `iot/+/+/ack`, and `iot/+/+/status`; publishes QoS 1, non-retained commands to `iot/{region}/{deviceId}/cmd`.
 - A device timestamp before 01 January 2023 or more than five minutes in the future is replaced with server receive time. API timestamps are UTC epoch milliseconds.
 - Backend classification uses active thresholds: CRITICAL, DANGER, WARNING for water contact or warning level, otherwise SAFE. Firmware's compact status never overrides this calculation.
 - Temperature `-1`, voltage `0`, and the infrared placeholder are treated as N/A. `doorAngle` is the firmware's logical position.

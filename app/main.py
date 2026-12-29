@@ -77,7 +77,7 @@ def create_app(settings=None, service=None):
             svc.mqtt.close()
             svc.stop.set()
             svc.thread.join()
-            svc.weather.client.close()
+            svc.weather.close()
             svc.firebase.close()
             if engine:
                 engine.dispose()

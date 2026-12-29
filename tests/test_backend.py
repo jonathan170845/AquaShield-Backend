@@ -1,4 +1,6 @@
 import json
+import queue
+import threading
 from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
@@ -174,6 +176,43 @@ def test_mirror_retry(system):
     svc.mirror()
     with svc.sessions() as db:
         assert not db.get(Device, 'gate-001').mirror_dirty
+
+
+def test_mirror_is_immediate_and_does_not_hold_lock(system):
+    svc, _, _ = system
+    written, free = threading.Event(), []
+
+    def write(path, value):
+        def probe():
+            ok = svc.lock.acquire(timeout=1)
+            free.append(ok)
+            if ok:
+                svc.lock.release()
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join()
+        if value.get('latest'):
+            written.set()
+
+    svc.firebase.write.side_effect = write
+    svc.mqtt.messages = queue.Queue()
+    svc.thread.start()
+    try:
+        svc.mqtt.messages.put(('iot/jakarta-barat/gate-001/telemetry',
+                               json.dumps({'deviceId': 'gate-001', **telemetry()}), False, now_ms()))
+        assert written.wait(2)  # well under the old 5 s interval
+    finally:
+        svc.stop.set()
+        svc.thread.join(timeout=10)
+    assert free and all(free)
+
+
+def test_mirror_keeps_row_dirty_if_changed_during_write(system):
+    svc, _, _ = system
+    svc.firebase.write.side_effect = lambda path, value: ingest(svc, 'telemetry', telemetry(timestamp=now_ms()))
+    svc.mirror()
+    with svc.sessions() as db:
+        assert db.get(Device, 'gate-001').mirror_dirty
 
 
 def test_topic_mismatch_and_old_telemetry(system):

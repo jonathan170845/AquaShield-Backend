@@ -20,6 +20,7 @@ class Service:
         self.unmatched = set()
         self.lock = threading.RLock()
         self.stop = threading.Event()
+        self.changed = threading.Event()  # wakes the mirror thread as soon as a row is dirty
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def dispatch(self, device_id, request, uid):
@@ -46,6 +47,7 @@ class Service:
             c = Command(id=payload['commandId'], device_id=d.id, requester_uid=uid, payload=payload)
             db.add(c)
             db.commit()  # Persist before publishing so a fast ACK can always be correlated.
+            self.changed.set()
             try:
                 self.mqtt.publish(f'iot/{d.region}/{d.id}/cmd', payload)
             except Exception:
@@ -67,7 +69,7 @@ class Service:
             return
         if data.deviceId != device_id:
             return
-        # Weather I/O happens before the lock so commands can still be sent promptly.
+        # Weather only reads a cache; the HTTP call runs on its own thread.
         with self.sessions() as db:
             d = db.get(Device, device_id)
             if d is None or d.region != region:
@@ -117,6 +119,7 @@ class Service:
                         d.settings = {**d.settings, **c.payload['value']}
             d.mirror_dirty = True
             db.commit()
+        self.changed.set()
 
     def maintain(self):
         current = now_ms()
@@ -126,28 +129,46 @@ class Service:
                 c.status, c.completed_ms = 'TIMEOUT', current
                 c.message = 'No ACK received; execution is unknown'
                 c.mirror_dirty = True
+                self.changed.set()
             for d in db.scalars(select(Device).where(Device.is_online == True)):
                 if d.last_seen_ms is None or current - d.last_seen_ms > self.settings.offline_after_seconds * 1000:
                     d.is_online, d.mirror_dirty = False, True
+                    self.changed.set()
             db.commit()
 
     def mirror(self):
         if not self.firebase.enabled:
             return
-        # Lock covers each snapshot and dirty reset, preventing lost updates during writes.
         with self.lock, self.sessions() as db:
-            for d in db.scalars(select(Device).where(Device.mirror_dirty == True).limit(50)):
-                self.firebase.write(f'users/{d.owner_uid}/devices/{d.id}', device_view(d))
-                d.mirror_dirty = False
+            pending = [(Device, d.id, f'users/{d.owner_uid}/devices/{d.id}', device_view(d))
+                       for d in db.scalars(select(Device).where(Device.mirror_dirty == True).limit(50))]
             for c in db.scalars(select(Command).where(Command.mirror_dirty == True).limit(100)):
                 d = db.get(Device, c.device_id)
-                self.firebase.write(f'users/{d.owner_uid}/commands/{c.id}', command_view(c))
-                c.mirror_dirty = False
-            db.commit()
+                pending.append((Command, c.id, f'users/{d.owner_uid}/commands/{c.id}', command_view(c)))
+        # Firebase I/O runs without the lock so ingestion and commands never wait for it.
+        for model, key, path, value in pending:
+            self.firebase.write(path, value)
+            with self.lock, self.sessions() as db:
+                row = db.get(model, key)
+                view = device_view if model is Device else command_view
+                # A row that changed during the write stays dirty and is sent again.
+                if view(row) == value:
+                    row.mirror_dirty = False
+                    db.commit()
+
+    def run_mirror(self):
+        while not self.stop.is_set():
+            self.changed.wait(5)  # the timeout also retries anything left dirty
+            self.changed.clear()
+            try:
+                self.mirror()
+            except Exception:
+                log.exception('Firebase mirror failed; pending writes will retry')
+                self.stop.wait(5)
 
     def run(self):
-        import time
-        last_mirror = 0
+        mirror_thread = threading.Thread(target=self.run_mirror, daemon=True)
+        mirror_thread.start()
         while not self.stop.is_set():
             try:
                 message = self.mqtt.messages.get(timeout=0.2)
@@ -159,8 +180,7 @@ class Service:
                 pass
             try:
                 self.maintain()
-                if time.monotonic() - last_mirror >= 5:
-                    last_mirror = time.monotonic()
-                    self.mirror()
             except Exception:
-                log.exception('Maintenance/mirror failed; pending mirror writes will retry')
+                log.exception('Maintenance failed')
+        self.changed.set()
+        mirror_thread.join()

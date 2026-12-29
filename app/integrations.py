@@ -4,6 +4,7 @@ import math
 import queue
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 import httpx
 import paho.mqtt.client as mqtt
 
@@ -15,13 +16,33 @@ class Weather:
         self.ttl = ttl
         self.cache = {}
         self.client = httpx.Client(timeout=5)
+        self.pending = set()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='weather')
 
     def rainfall(self, latitude, longitude):
+        """Never blocks MQTT ingestion: return the cached value and refresh in the background."""
         key = (latitude, longitude)
         cached = self.cache.get(key)
-        if cached and time.monotonic() - cached[0] < self.ttl:
+        age = time.monotonic() - cached[0] if cached else None
+        if (age is None or age >= self.ttl) and key not in self.pending:
+            self.pending.add(key)
+            self.executor.submit(self.refresh, key)
+        # A value one refresh old is still usable; anything older is reported as N/A.
+        if age is not None and age < 2 * self.ttl:
             return cached[1]
-        result = {'rainfallMmHr': None, 'rainfallSource': 'unavailable', 'rainfallObservedAt': None}
+        return self.unavailable()
+
+    def close(self):
+        self.executor.shutdown(wait=True, cancel_futures=True)
+        self.client.close()
+
+    @staticmethod
+    def unavailable():
+        return {'rainfallMmHr': None, 'rainfallSource': 'unavailable', 'rainfallObservedAt': None}
+
+    def refresh(self, key):
+        latitude, longitude = key
+        result = self.unavailable()
         try:
             response = self.client.get('https://api.open-meteo.com/v1/forecast', params={
                 'latitude': latitude, 'longitude': longitude, 'hourly': 'rain,showers',
@@ -38,8 +59,9 @@ class Weather:
                       'rainfallObservedAt': observed * 1000}
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             log.warning('Weather unavailable; storing rainfall as N/A')
-        self.cache[key] = (time.monotonic(), result)
-        return result
+        finally:
+            self.cache[key] = (time.monotonic(), result)
+            self.pending.discard(key)
 
 
 class Firebase:
@@ -114,7 +136,7 @@ class MQTT:
     def publish(self, topic, payload):
         if not self.connected:
             raise RuntimeError('MQTT is disconnected')
-        result = self.client.publish(topic, json.dumps(payload), qos=0, retain=False)
+        result = self.client.publish(topic, json.dumps(payload), qos=1, retain=False)
         if result.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError('MQTT publish failed')
 
