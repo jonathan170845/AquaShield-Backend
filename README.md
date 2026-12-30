@@ -147,6 +147,20 @@ HTTP 202 means the command was stored and submitted to MQTT. Monitor `PENDING â†
 - An LWT offline event is applied immediately. Retained online status must contain a fresh epoch timestamp. A device becomes offline after 60 seconds without a live message.
 - Older telemetry remains in history without replacing a newer snapshot. Malformed MQTT payloads are discarded and logged.
 
+## Weather forecast (BMKG)
+
+`GET /api/weather/forecast` (Bearer token required) returns the BMKG forecast for one kelurahan/desa. Choose the location with one of:
+
+- no parameters: the configured default `BMKG_DEFAULT_ADM4` (Palmerah, `31.73.07.1001`)
+- `?adm4=31.73.07.1002`: a BMKG ADM4 code
+- `?lat=-6.2010&lon=106.7895`: coordinates, for example a device's registered position
+
+BMKG accepts only ADM4 codes. Coordinates are reverse-geocoded with OpenStreetMap Nominatim, then matched by name against `app/data/wilayah.csv` (Permendagri 72/2019 codes). The result is rejected with 422 if the match is ambiguous or the matched kelurahan's BMKG centre is more than `BMKG_MAX_MATCH_KM` (50) away. Set `NOMINATIM_USER_AGENT` to a value with your contact details, as Nominatim's usage policy requires. Resolved coordinates are cached in memory.
+
+Response fields follow the specification: `success`, `dataStatus` (`FRESH`, `CACHED`), `source`, `lastUpdated`, `location` (also `latitude`/`longitude` from BMKG), and `forecast[]` with `datetime` (BMKG local time with `+07:00`), `temperatureC`, `humidityPercent`, `weatherCode`, `weatherDescription`, `windSpeed` (BMKG unit, km/h per BMKG's documentation; verify before display), `windDirection`, `cloudCoveragePercent`, and `visibility`. Missing BMKG fields are `null`. Entries are not interpolated and are forecasts, not sensor readings. When BMKG fails, the last valid response for that location is returned as `CACHED`; with none, the endpoint returns HTTP 503 with `success: false` and `dataStatus: UNAVAILABLE`.
+
+Each location is cached for `BMKG_CACHE_SECONDS` (default 1800). BMKG updates twice daily and allows 60 requests per minute per IP, so 30 minutes keeps data current and well under the limit. The cache is in memory only; persistence is undecided. BMKG data must be credited to BMKG in the UI. `api.bmkg.go.id/publik/prakiraan-cuaca?adm4=...` currently answers 301 to `https://www.bmkg.go.id/publik/cuaca/{adm4}`, which the backend calls directly (`BMKG_FORECAST_URL`). BMKG's field names were checked against a live response on 2026-12-30.
+
 ## MySQL and Docker
 
 For local MySQL outside Docker, create a database and user, then set `DATABASE_URL=mysql+pymysql://USER:PASSWORD@localhost:3306/aquashield`. URL-encode special characters in passwords. Tables are created on first startup; schema changes require planned migrations because Alembic is not configured.
