@@ -1,12 +1,14 @@
-import json
+﻿import json
 import logging
 import math
 import queue
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 import paho.mqtt.client as mqtt
+from .domain import epoch_ms_to_jakarta_iso, normalize_bmkg_response
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +64,59 @@ class Weather:
         finally:
             self.cache[key] = (time.monotonic(), result)
             self.pending.discard(key)
+
+
+class BMKGForecast:
+    """Fetches, validates, and caches BMKG forecasts, one cache entry per ADM4 code.
+
+    `ttl` only throttles how often this backend polls BMKG (documented limit: 60 requests/min
+    per IP); it never fabricates values between BMKG's own updates. A failed refresh never
+    overwrites a previously cached valid response, which is then served as CACHED.
+    """
+    MAX_LOCATIONS = 256
+
+    def __init__(self, url, ttl):
+        self.url, self.ttl = url, ttl
+        self.client = httpx.Client(timeout=10)
+        self.lock = threading.Lock()
+        self.entries = {}  # adm4 -> {'payload', 'fetched_ms', 'stale', 'attempt', 'lock'}
+
+    def _entry(self, adm4):
+        with self.lock:
+            entry = self.entries.get(adm4)
+            if entry is None:
+                if len(self.entries) >= self.MAX_LOCATIONS:
+                    self.entries.pop(next(iter(self.entries)))
+                entry = self.entries[adm4] = {'payload': None, 'fetched_ms': None, 'stale': False,
+                                              'attempt': None, 'lock': threading.Lock()}
+            return entry
+
+    def forecast(self, adm4):
+        entry = self._entry(adm4)
+        with entry['lock']:  # one BMKG request per location at a time
+            now = time.monotonic()
+            if entry['attempt'] is None or now - entry['attempt'] >= self.ttl:
+                entry['attempt'] = now
+                self._refresh(adm4, entry)
+            if entry['payload'] is None:
+                return {'success': False, 'dataStatus': 'UNAVAILABLE', 'source': 'BMKG',
+                        'lastUpdated': None, 'location': None, 'forecast': []}
+            return {'success': True, 'source': 'BMKG',
+                    'dataStatus': 'CACHED' if entry['stale'] else 'FRESH',
+                    'lastUpdated': epoch_ms_to_jakarta_iso(entry['fetched_ms']), **entry['payload']}
+
+    def _refresh(self, adm4, entry):
+        try:
+            response = self.client.get(self.url.format(adm4=adm4))
+            response.raise_for_status()
+            location, entries = normalize_bmkg_response(response.json(), adm4)
+            entry['payload'] = {'location': location, 'forecast': entries}
+            entry['fetched_ms'] = time.time_ns() // 1_000_000
+            entry['stale'] = False
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            log.warning('BMKG forecast refresh failed for %s (%s); %s', adm4, exc,
+                        'serving cached response' if entry['payload'] else 'no cached response available')
+            entry['stale'] = True
 
 
 class Firebase:

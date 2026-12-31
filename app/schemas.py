@@ -75,3 +75,11 @@ class StatusIn(BaseModel):
     isOnline: StrictBool
     floodStatus: Literal['SAFE', 'WARNING', 'DANGER', 'CRITICAL'] | None = None
     timestamp: StrictInt | None = None
+
+
+class UserLocationPreference(Payload):
+    adm4: str | None = Field(default=None, max_length=20)
+    province: str | None = Field(default=None, max_length=120)
+    regency: str | None = Field(default=None, max_length=120)
+    district: str | None = Field(default=None, max_length=120)
+    village: str | None = Field(default=None, max_length=120)

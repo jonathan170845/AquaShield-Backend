@@ -4,14 +4,16 @@ import secrets
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from .config import Settings
-from .domain import command_view, device_view
-from .integrations import Firebase, MQTT, Weather
-from .models import Command, Device, Telemetry, database
-from .schemas import CommandRequest, DeviceCreate, DeviceSettings
+from .domain import command_view, device_view, distance_km
+from .geocoding import ADM4_PATTERN, Geocoder, LocationError, WilayahIndex
+from .integrations import BMKGForecast, Firebase, MQTT, Weather
+from .models import Command, Device, Telemetry, UserPreference, database
+from .schemas import CommandRequest, DeviceCreate, DeviceSettings, UserLocationPreference
 from .service import Service
 
 bearer = HTTPBearer(auto_error=False)
@@ -58,7 +60,7 @@ async def connect_database(settings):
             await asyncio.sleep(1)
 
 
-def create_app(settings=None, service=None):
+def create_app(settings=None, service=None, forecast=None, geocoder=None):
     @asynccontextmanager
     async def lifespan(app):
         cfg = settings or Settings()
@@ -69,6 +71,9 @@ def create_app(settings=None, service=None):
             engine, sessions = await connect_database(cfg)
             svc = Service(sessions, cfg, MQTT(cfg), Weather(cfg.weather_cache_seconds), firebase)
         app.state.settings, app.state.service = cfg, svc
+        fc = forecast or BMKGForecast(cfg.bmkg_forecast_url, cfg.bmkg_cache_seconds)
+        gc = geocoder or Geocoder(WilayahIndex(), cfg.nominatim_url, cfg.nominatim_user_agent)
+        app.state.forecast, app.state.geocoder = fc, gc
         svc.mqtt.start()
         svc.thread.start()
         try:
@@ -79,6 +84,10 @@ def create_app(settings=None, service=None):
             svc.thread.join()
             svc.weather.close()
             svc.firebase.close()
+            if forecast is None:
+                fc.client.close()
+            if geocoder is None:
+                gc.close()
             if engine:
                 engine.dispose()
 
@@ -169,6 +178,90 @@ def create_app(settings=None, service=None):
                 raise HTTPException(404, 'Command not found')
             accessible(db, c.device_id, user)
             return command_view(c)
+
+    def unavailable(message):
+        return JSONResponse({'success': False, 'dataStatus': 'UNAVAILABLE', 'source': 'BMKG',
+                             'error': message, 'forecast': []}, status_code=503)
+
+    @app.get('/api/weather/forecast')
+    def weather_forecast(request: Request,
+                         adm4: str | None = Query(None, pattern=ADM4_PATTERN.pattern),
+                         lat: float | None = Query(None, ge=-90, le=90),
+                         lon: float | None = Query(None, ge=-180, le=180),
+                         user=Depends(identity)):
+        """BMKG forecast for an ADM4 code, or for the kelurahan/desa containing lat+lon.
+
+        With no parameters the configured default location is used. Values are BMKG
+        forecasts, not sensor measurements.
+        """
+        cfg = request.app.state.settings
+        if (lat is None) != (lon is None):
+            raise HTTPException(422, 'Provide both lat and lon')
+        if adm4 is not None and lat is not None:
+            raise HTTPException(422, 'Provide either adm4 or lat/lon, not both')
+        geocoder_ = request.app.state.geocoder
+        if lat is not None:
+            try:
+                adm4 = geocoder_.adm4(lat, lon)
+            except LocationError as exc:
+                raise HTTPException(422, str(exc))
+            except ConnectionError as exc:
+                return unavailable(str(exc))
+        elif adm4 is None:
+            adm4 = cfg.bmkg_default_adm4
+        elif not geocoder_.index.exists(adm4):
+            raise HTTPException(422, 'Unknown ADM4 code')
+        result = request.app.state.forecast.forecast(adm4)
+        if not result['success']:
+            return unavailable('BMKG forecast is unavailable and no cached data exists')
+        place = result['location']
+        if lat is not None and place.get('latitude') is not None and place.get('longitude') is not None:
+            if distance_km(lat, lon, place['latitude'], place['longitude']) > cfg.bmkg_max_match_km:
+                raise HTTPException(422, 'Coordinates are too far from the matched kelurahan/desa')
+        return result
+
+    @app.get('/user-preferences')
+    def get_user_preferences(request: Request, user=Depends(identity)):
+        """Retrieve the authenticated user's saved location preference."""
+        with request.app.state.service.sessions() as db:
+            pref = db.scalar(select(UserPreference).where(UserPreference.firebase_uid == user['uid']))
+            if pref is None:
+                return {
+                    'adm4': None,
+                    'province': None,
+                    'regency': None,
+                    'district': None,
+                    'village': None,
+                }
+            return {
+                'adm4': pref.adm4,
+                'province': pref.province,
+                'regency': pref.regency,
+                'district': pref.district,
+                'village': pref.village,
+            }
+
+    @app.put('/user-preferences/location')
+    def update_user_location_preference(request: Request, body: UserLocationPreference, user=Depends(identity)):
+        """Save or update the authenticated user's preferred location."""
+        with request.app.state.service.sessions() as db:
+            pref = db.scalar(select(UserPreference).where(UserPreference.firebase_uid == user['uid']))
+            if pref is None:
+                pref = UserPreference(firebase_uid=user['uid'])
+                db.add(pref)
+            pref.adm4 = body.adm4
+            pref.province = body.province
+            pref.regency = body.regency
+            pref.district = body.district
+            pref.village = body.village
+            db.commit()
+            return {
+                'adm4': pref.adm4,
+                'province': pref.province,
+                'regency': pref.regency,
+                'district': pref.district,
+                'village': pref.village,
+            }
 
     return app
 

@@ -1,5 +1,6 @@
 import time
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Integer, String, create_engine
+import uuid
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Uuid, create_engine, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 DEFAULT_DEVICE_SETTINGS = {
@@ -52,6 +53,23 @@ class Command(Base):
     completed_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     message: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     mirror_dirty: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class UserPreference(Base):
+    """One row per Firebase UID.  All location fields are nullable so a user can
+    clear their saved location without deleting the record."""
+    __tablename__ = 'user_preferences'
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    firebase_uid: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    adm4: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    province: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    regency: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    district: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    village: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                  onupdate=func.now())
 
 
 def database(url):
