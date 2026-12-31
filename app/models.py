@@ -42,6 +42,15 @@ class Telemetry(Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 
+class Assessment(Base):
+    """AI assessments (app/ai.py). Kept apart from telemetry because they are forecasts."""
+    __tablename__ = 'assessments'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey('devices.id'), index=True)
+    timestamp_ms: Mapped[int] = mapped_column(BigInteger, index=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class Command(Base):
     __tablename__ = 'commands'
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

@@ -12,7 +12,7 @@ from .config import Settings
 from .domain import command_view, device_view, distance_km
 from .geocoding import ADM4_PATTERN, Geocoder, LocationError, WilayahIndex
 from .integrations import BMKGForecast, Firebase, MQTT, Weather
-from .models import Command, Device, Telemetry, UserPreference, database
+from .models import Assessment, Command, Device, Telemetry, UserPreference, database
 from .schemas import CommandRequest, DeviceCreate, DeviceSettings, UserLocationPreference
 from .service import Service
 
@@ -76,9 +76,11 @@ def create_app(settings=None, service=None, forecast=None, geocoder=None):
         app.state.forecast, app.state.geocoder = fc, gc
         svc.mqtt.start()
         svc.thread.start()
+        svc.ai.start()
         try:
             yield
         finally:
+            svc.ai.close()
             svc.mqtt.close()
             svc.stop.set()
             svc.thread.join()
@@ -145,6 +147,23 @@ def create_app(settings=None, service=None, forecast=None, geocoder=None):
             if until is not None:
                 query = query.where(Telemetry.timestamp_ms <= until)
             return [r.data for r in db.scalars(query.order_by(Telemetry.timestamp_ms.desc(), Telemetry.id.desc()).offset(offset).limit(limit))]
+
+    @app.get('/devices/{device_id}/assessments')
+    def assessments(device_id: str, request: Request, limit: int = Query(1, ge=1, le=1000),
+                    user=Depends(identity)):
+        """Newest AI assessments first. Monitoring only; they do not control the device."""
+        with request.app.state.service.sessions() as db:
+            accessible(db, device_id, user)
+            return [r.data for r in db.scalars(select(Assessment).where(Assessment.device_id == device_id)
+                    .order_by(Assessment.timestamp_ms.desc(), Assessment.id.desc()).limit(limit))]
+
+    @app.post('/devices/{device_id}/assessments')
+    def assess_now(device_id: str, request: Request, user=Depends(identity)):
+        """Run the AI assessment now instead of waiting for the next interval."""
+        svc = request.app.state.service
+        with svc.sessions() as db:
+            accessible(db, device_id, user)
+        return svc.ai.assess(device_id)
 
     def send(device_id, body, request, user):
         svc = request.app.state.service

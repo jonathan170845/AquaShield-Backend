@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     bmkg_max_match_km: float = Field(default=50, gt=0)
     nominatim_url: str = 'https://nominatim.openstreetmap.org/reverse'
     nominatim_user_agent: str = 'AquaShield-Backend/1.0 (set NOMINATIM_USER_AGENT with a contact)'
+    # AI assessment, monitoring only: it never sends commands to the device.
+    ai_enabled: bool = False
+    ai_interval_seconds: int = Field(default=900, ge=60)
     cors_origins: list[str] = []
 
     @model_validator(mode='after')

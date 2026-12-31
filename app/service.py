@@ -6,6 +6,7 @@ import uuid
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
+from .ai import Assessor
 from .domain import command_view, device_view, event_timestamp, normalize_telemetry
 from .models import Command, Device, Telemetry, now_ms
 from .schemas import AckIn, StatusIn, TelemetryIn
@@ -22,6 +23,7 @@ class Service:
         self.stop = threading.Event()
         self.changed = threading.Event()  # wakes the mirror thread as soon as a row is dirty
         self.thread = threading.Thread(target=self.run, daemon=True)
+        self.ai = Assessor(self)
 
     def dispatch(self, device_id, request, uid):
         with self.lock, self.sessions() as db:

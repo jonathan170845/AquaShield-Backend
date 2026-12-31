@@ -161,6 +161,17 @@ Response fields follow the specification: `success`, `dataStatus` (`FRESH`, `CAC
 
 Each location is cached for `BMKG_CACHE_SECONDS` (default 1800). BMKG updates twice daily and allows 60 requests per minute per IP, so 30 minutes keeps data current and well under the limit. The cache is in memory only; persistence is undecided. BMKG data must be credited to BMKG in the UI. `api.bmkg.go.id/publik/prakiraan-cuaca?adm4=...` currently answers 301 to `https://www.bmkg.go.id/publik/cuaca/{adm4}`, which the backend calls directly (`BMKG_FORECAST_URL`). BMKG's field names were checked against a live response on 2026-12-30.
 
+## AI assessment (experimental, monitoring only)
+
+`app/ai.py` forecasts the water level 15 to 60 minutes ahead from the last 24 hours and reports a score (0 to 1), a status, and the input behind an expected rise. It never sends a command. Set `AI_ENABLED=true` to run it for online devices every `AI_INTERVAL_SECONDS` (default 900). The result is stored in the `assessments` table and mirrored to `users/{ownerUid}/assessments/{deviceId}`.
+
+- `GET /devices/{deviceId}/assessments?limit=1`: newest results first
+- `POST /devices/{deviceId}/assessments`: run now
+
+At least one hour of telemetry is needed, with a reading in the last 20 minutes; otherwise `status` is `null`. The score is the level divided by the device's `criticalCm`. The limits are 0.25, 0.5 and 1, which differ from the device's own thresholds.
+
+**Do not use it for warnings yet.** The network was trained on road drains in the United Kingdom. In a simulation with water rising 7 cm in 30 minutes it forecast a fall. It must be retrained on data from the device. `python -m scripts.simulate_ai` repeats that simulation on a local SQLite database.
+
 ## MySQL and Docker
 
 For local MySQL outside Docker, create a database and user, then set `DATABASE_URL=mysql+pymysql://USER:PASSWORD@localhost:3306/aquashield`. URL-encode special characters in passwords. Tables are created on first startup; schema changes require planned migrations because Alembic is not configured.
