@@ -65,6 +65,13 @@ def test_reason_names_the_input_whose_removal_lowers_the_score_most():
     assert 'Without the recent rain the forecast would be Warning.' in r['message']
 
 
+@pytest.mark.parametrize('steps', [4, 8, 16])
+def test_steady_rise_is_not_forecast_to_fall(steps):
+    levels = [3.0] * (95 - steps) + np.linspace(3, 17, steps + 1).tolist()
+    r = assess(Lstm(), *series(levels), 40, END)
+    assert min(r['forecastCm']) >= 17 and r['rise30MinCm'] > 0
+
+
 def test_missing_rain_is_reported():
     times, levels, _ = series([4.0] * 96)
     assert assess(Lstm(), times, levels, [None] * 96, 40, END)['rainAvailable'] is False

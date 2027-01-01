@@ -1,9 +1,9 @@
 """AI flood assessment in monitoring mode: it stores and shows a status and never sends a command.
 
-The network is the LSTM of the flood2stage study (seed 0), run with NumPy. It was trained on road
-drains in Eastbourne, UK, not on this device, so its output is experimental until it is retrained
-on data from the device. Site traits are set to the training average because they need months of
-local history.
+The forecast is the mean of three LSTMs (seeds 0 to 2) of the flood2stage study, run with NumPy. They
+were trained on water levels at rivers, gates and pumps in and around Jakarta, not on this device, so the
+output is experimental until it is checked against data from the device. Site traits are set to the training
+average because they need months of local history.
 """
 import logging
 import threading
@@ -14,7 +14,7 @@ from .models import Assessment, Device, Telemetry, now_ms
 
 log = logging.getLogger(__name__)
 WEIGHTS = Path(__file__).parent / 'data' / 'ai_lstm.npz'
-MODEL = 'lstm-drains-uk-s0'
+MODEL = 'lstm-jakarta-mean3'
 STEP_MS, STEPS, MAX_AGE_MS = 15 * 60_000, 96, 20 * 60_000   # 24 h of 15-minute steps
 HORIZON = 1            # index of the 30-minute forecast (15, 30, 45, 60)
 MIN_READINGS = 4       # at least one hour of data
@@ -29,12 +29,15 @@ def status_index(score):
 class Lstm:
     def __init__(self, path=WEIGHTS):
         with np.load(path) as f:
-            self.w = {k: f[k] for k in f.files}
+            self.members = [{k[2:]: f[k] for k in f.files if k[0] == s} for s in sorted({k[0] for k in f.files})]
 
     def forecast(self, x):
         """x: (batch, 96, 6). Returns the scaled level 15, 30, 45 and 60 minutes ahead."""
-        w = self.w
         x = np.concatenate([x, np.zeros((*x.shape[:2], TRAITS), x.dtype)], -1)
+        return np.mean([self._run(w, x) for w in self.members], 0)
+
+    @staticmethod
+    def _run(w, x):
         size = w['l.weight_hh_l0'].shape[1]
         h = c = np.zeros((len(x), size), 'f4')
         with np.errstate(over='ignore'):

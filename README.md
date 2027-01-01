@@ -170,7 +170,9 @@ Each location is cached for `BMKG_CACHE_SECONDS` (default 1800). BMKG updates tw
 
 At least one hour of telemetry is needed, with a reading in the last 20 minutes; otherwise `status` is `null`. The score is the level divided by the device's `criticalCm`. The limits are 0.25, 0.5 and 1, which differ from the device's own thresholds.
 
-**Do not use it for warnings yet.** The network was trained on road drains in the United Kingdom. In a simulation with water rising 7 cm in 30 minutes it forecast a fall. It must be retrained on data from the device. `python -m scripts.simulate_ai` repeats that simulation on a local SQLite database.
+The forecast is the mean of three LSTMs trained on water levels from stations in and around Jakarta (source: Dinas SDA DKI Jakarta, Posko Banjir; rain from Open-Meteo) up to 2024. On the 2025 validation data, run exactly as here with average site traits, the mean error 60 minutes ahead while the water was moving was 95 mm. Assuming no change gave 105 mm, and the earlier network trained on UK road drains gave 260 mm. Over all hours, assuming no change was slightly better (48.7 against 49.4 mm). The validation data also decided when training stopped, so these numbers are slightly optimistic.
+
+**Do not use it for warnings yet.** It has not been checked against data from the device, and it works in 15-minute steps, so it cannot follow a rise that takes only a few minutes. On the current prototype the ultrasonic sensor is behind the barrier, so the forecast does not see the water outside once the barrier is closed. `python -m scripts.simulate_ai` runs a simulation on a local SQLite database.
 
 ## MySQL and Docker
 
